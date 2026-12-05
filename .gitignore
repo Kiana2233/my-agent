@@ -1,0 +1,11 @@
+# 环境变量与密钥（核心）
+.env
+.env.*
+
+# Python 虚拟环境与缓存
+.venv/
+__pycache__/
+*.py[cod]
+
+# PyCharm 编辑器本地配置
+.idea/

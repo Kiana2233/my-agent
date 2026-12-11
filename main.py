@@ -4,6 +4,7 @@ import json
 from dotenv import load_dotenv
 from openai import OpenAI
 from tools import available_tools, tools_schema
+from session import append_message, list_sessions, load_session, new_session_path
 
 # 1. 把 .env 文件里的 DEEPSEEK_API_KEY 加载到系统环境变量中
 load_dotenv()
@@ -26,7 +27,6 @@ SYSTEM_PROMPT = f"""你是一个极简、高效的编程助手（Mini-Pi）。
 
 # 流式输出
 def call_llm_stream(messages: list) -> dict:
-
     # client：已配置好的 DeepSeek/OpenAI 客户端
     # chat.completions.create：发起一次聊天补全请求
     stream = client.chat.completions.create(
@@ -96,8 +96,10 @@ def call_llm_stream(messages: list) -> dict:
 
 # Agent Loop
 def repl():
+    session_path = new_session_path()
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-    print("Mini-Pi 已启动（输入 exit 或 quit 退出）")
+    print(f"Mini-Pi 已启动(会话:{session_path.name})")
+    print("命令提示：/new 新建会话 | /resume 恢复历史会话 | exit 退出")
 
     while True:
         # strip()去除首尾空白字符
@@ -109,8 +111,33 @@ def repl():
             print("再见！")
             break
 
+        # 新建会话内容
+        if user_input == "/new":
+            session_path = new_session_path()
+            messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+            print(f"✨ 已开启新会话: {session_path.name}")
+            continue
+
+        # 恢复历史会话
+        if user_input == "/resume":
+            sessions = list_sessions()
+            if not sessions:
+                print("⚠️ 没有历史会话可恢复。")
+                continue
+            for idx, p in enumerate(sessions):
+                print(f"  [{idx}] {p.name}")
+            choice = input("输入编号恢复（直接回车取消）: ").strip()
+            # 用来安全校验用户输入的编号是否合法
+            if choice.isdigit() and 0 <= int (choice) < len(sessions):
+                session_path = sessions[int(choice)]
+                messages = load_session(session_path, SYSTEM_PROMPT)
+                print(f"📂 已恢复: {session_path.name}（加载了 {len(messages) - 1} 条历史消息）")
+            continue
+
         # 追加用户的消息
-        messages.append({"role": "user", "content": user_input})
+        user_msg = {"role": "user", "content": user_input}
+        messages.append(user_msg)
+        append_message(session_path, user_msg)
 
         # 内层 Agent 循环：允许模型连续调多次工具直到给出最终回答
         max_step = 15
@@ -119,6 +146,7 @@ def repl():
             assistan_msg = call_llm_stream(messages)
             # 消息追加
             messages.append(assistan_msg)
+            append_message(session_path, assistan_msg)
 
             # 情况A：没有工具调用，说明回答完毕 （文字在流式里已经打印过了）
             if "tool_calls" not in assistan_msg:
@@ -152,6 +180,11 @@ def repl():
                 print(f"🔧 结果预览: {preview}...")
 
                 messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call["id"],
+                    "content": str(tool_result),
+                })
+                append_message(session_path, {
                     "role": "tool",
                     "tool_call_id": tool_call["id"],
                     "content": str(tool_result),

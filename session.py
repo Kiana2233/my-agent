@@ -39,6 +39,7 @@ def load_session(session_path: Path, system_prompt: str) -> list[dict]:
         if line:
             messages.append(json.loads(line))
     return messages
+
 # 翻目录
 def list_sessions(limit: int = 10) -> list[Path]:
     """列出最近的会话文件（按修改时间从新到旧排序）"""
@@ -52,14 +53,3 @@ def list_sessions(limit: int = 10) -> list[Path]:
         reverse=True,
     )
     return files[:limit]
-
-
-if __name__ == "__main__":
-    p = new_session_path()
-    append_message(p, {"role": "user", "content": "你好，Mini-Pi"})
-    append_message(p, {"role": "assistant", "content": "你好！有什么可以帮你？"})
-
-    print("当前会话列表:", list_sessions())
-    restored = load_session(p, "你是测试助手")
-    print("恢复后的消息条数:", len(restored))
-    print("最后一条:", restored[-1])

@@ -1,6 +1,5 @@
 import os
 import json
-from urllib import response
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -25,6 +24,77 @@ SYSTEM_PROMPT = f"""你是一个极简、高效的编程助手（Mini-Pi）。
 2. 遇到报错时，根据工具返回信息自行排查并修正。
 3. 回答简洁直接。"""
 
+# 流式输出
+def call_llm_stream(messages: list) -> dict:
+
+    # client：已配置好的 DeepSeek/OpenAI 客户端
+    # chat.completions.create：发起一次聊天补全请求
+    stream = client.chat.completions.create(
+        model="deepseek-flash",
+        messages=messages, # 把当前系统提示、历史对话、用户问题和工具结果一起发给模型
+        tools=tools_schema, # 工具介绍告诉LLM
+        stream=True, # 关键：开启流式
+    )
+
+    # 攒完整文本
+    full_content = ""
+    # 按序号攒工具调用
+    tool_calls_map = {} # key 是工具序号 index (0, 1, 2...)，value 是拼装中的工具字典
+    # 控制只打印一次 Pi: 的开关
+    printed_prefix = False
+
+    # 边收包边处理
+    for chunk in stream:
+        # 防空包:有些尾包没有choice，跳过防越界
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+
+        # 1.收到文本碎片 -> 立即打印 + 拼接
+        # 先判断这一帧有没有文字内容
+        if delta.content:  # 分岔 1 — 收到文字 立即刷到屏幕上，同时加到 full_content上
+            # 第一次真正收到文字时，打印一次 \nPi:，并立刻把开关 printed_prefix 设为 True，确保后面的碎片不会重复打印 Pi:
+            if not printed_prefix:
+                print("\nPi: ", end="", flush=True)
+                printed_prefix = True
+            # 写上 end="" 才能让碎片紧挨着横着连成一句话 加上 flush=True 就会强制立刻刷新输出
+            print(delta.content, end="", flush=True)
+            # 屏幕上印出来给用户看的同时，把碎片拼回 full_content 字符串里，等整条流结束后再存进 messages 对话历史
+            full_content += delta.content
+
+        # 2.收到工具调用碎片 -> 按 index 分别拼接
+        if delta.tool_calls: # 分岔 2 — 收到工具调用 流式模式下，工具参数是打碎了分批传的
+            for tc in delta.tool_calls:
+                idx = tc.index
+                if idx not in tool_calls_map:
+                    tool_calls_map[idx] = {
+                        "id": "",
+                        "type": "function",
+                        "function": {"name": "", "arguments": ""},
+                    }
+                if tc.id:
+                    tool_calls_map[idx]["id"] += tc.id
+                if tc.function:
+                    if tc.function.name:
+                        tool_calls_map[idx]["function"]["name"] += tc.function.name
+                    if tc.function.arguments:
+                        tool_calls_map[idx]["function"]["arguments"] += tc.function.arguments
+
+    if printed_prefix:
+        print() # 收到的最后一条流结束后，换行
+
+    # 3. 拼成一条标准版的 assistance 消息字典返回
+    assistant_msg = {
+        "role": "assistant",
+        "content": full_content or None,
+    }
+    # 因为如果模型没调工具，你传一个空的 "tool_calls": [] 给接口，很多大模型 API 会直接报错。
+    if tool_calls_map:
+        assistant_msg["tool_calls"] = [tool_calls_map[i] for i in sorted(tool_calls_map)]
+
+    return assistant_msg
+
+# Agent Loop
 def repl():
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     print("Mini-Pi 已启动（输入 exit 或 quit 退出）")
@@ -45,52 +115,48 @@ def repl():
         # 内层 Agent 循环：允许模型连续调多次工具直到给出最终回答
         max_step = 15
         for step in range(max_step):
-            # client：已配置好的 DeepSeek/OpenAI 客户端
-            # chat.completions.create：发起一次聊天补全请求
-            response = client.chat.completions.create(
-                model="deepseek-flash",
-                messages=messages, # 把当前系统提示、历史对话、用户问题和工具结果一起发给模型
-                tools=tools_schema,  # 工具介绍告诉LLM
-            )
-            # 从响应的候选结果中取第一个回复对象
-            msg = response.choices[0].message
+            # 调用流式输出
+            assistan_msg = call_llm_stream(messages)
+            # 消息追加
+            messages.append(assistan_msg)
 
-            # 情况 A：模型不再调工具，给出最终回答
-            if not msg.tool_calls:
-                print(f"\nPi: {msg.content}")
-                # 关键：把助手的最终回复也存进历史，下一轮对话才记得住！
-                messages.append({"role": "assistant", "content": msg.content or ""})
-                # 只跳出内层的 for step in range(max_step) 循环 用户不想停永远不会停的
+            # 情况A：没有工具调用，说明回答完毕 （文字在流式里已经打印过了）
+            if "tool_calls" not in assistan_msg:
                 break
 
-            # 情况 B：模型请求调用工具
-            messages.append(msg)
-            # 遍历模型这次回复中请求执行的所有工具调用
-            for tool_call in msg.tool_calls:
-                # 取出工具名，例如：read write edit bash
-                func_name = tool_call.function.name
-                print(f"🛠️  [{func_name}] 参数: {tool_call.function.arguments}")
+            # 情况B：遍历执行所有工具调用（注意这里从对象属性 . 改成了字典取值 []）
+            for tool_call in assistan_msg["tool_calls"]:
+                # 把列表里的每个工具请求轮流取出来，放进变量 tool_call 里
+                func_name = tool_call["function"]["name"]
+                # 从 "function" 里取出 "arguments"
+                args_str = tool_call["function"]["arguments"]
+                print(f"🛠️  [{func_name}] 参数: {args_str}")
 
                 try:
-                    # 这行是把模型传来的 JSON 格式参数字符串转换成 Python 字典
-                    func_args = json.loads(tool_call.function.arguments)
-                    # 检查工具名是否存在于工具字典：如果存在，就调用该工具；否则，返回错误信息
+                    # 把上一步拿到的 JSON 字符串转换成 Python 字典
+                    func_args = json.loads(args_str)
+                    # 先核对一下工具名在不在我们的 available_tools 字典里，防止模型产生“幻觉”
                     if func_name in available_tools:
+                        # available_tools[func_name]：按名字从字典里取出真正的函数对象
+                        # (**func_args)：Python 的字典解包语法。如果 func_args 是 {"path": "main.py", "limit": 50}，
+                        # 加两个星号 ** 传进去，就完全等价于写 read(path="main.py", limit=50)。
                         tool_result = available_tools[func_name](**func_args)
                     else:
+                        # 如果模型真的幻觉了一个不存在的工具，就给它返回这段提示，让它知道自己用错了
                         tool_result = f"错误：未知工具 {func_name}"
                 except Exception as e:
-                    # 防止模型传错 JSON 或参数类型不对导致程序崩溃
                     tool_result = f"工具调用异常：{e}"
 
+                # 把工具返回的完整结果压缩成“最多 120 个字符、且不换行”的一小段预览
                 preview = str(tool_result)[:120].replace("\n", " ")
                 print(f"🔧 结果预览: {preview}...")
 
                 messages.append({
                     "role": "tool",
-                    "tool_call_id": tool_call.id,
+                    "tool_call_id": tool_call["id"],
                     "content": str(tool_result),
                 })
+
         else:
             print("\n⚠️ 达到单轮最大推理步数，已中断本轮。")
 

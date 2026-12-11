@@ -9,3 +9,6 @@ __pycache__/
 
 # PyCharm 编辑器本地配置
 .idea/
+
+# 对话内容
+.sessions/

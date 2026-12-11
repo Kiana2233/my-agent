@@ -1,8 +1,6 @@
 import subprocess
 from pathlib import Path
 
-
-
 # read工具
 #      读的文件路径     起始行开始读       最多读多少行
 def read(path: str, offset: int =  1, limit: int = 200) -> str:
@@ -130,7 +128,6 @@ def bash(command: str, timeout: int = 30) -> str:
 
     return f"退出码: {res.returncode}\n{output}"
 
-
 # 工具字典（方便按名字调用函数）：
 available_tools = {
     "read": read,
@@ -157,7 +154,7 @@ tools_schema = [
             },
         }
     },
-{
+    {
         "type": "function",
         "function": {
             "name": "write",

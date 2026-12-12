@@ -7,6 +7,7 @@ from pathlib import Path
 
 from tools import available_tools, tools_schema
 from session import append_message, list_sessions, load_session, new_session_path
+from skills import build_skills_prompt
 
 # 1. 把 .env 文件里的 DEEPSEEK_API_KEY 加载到系统环境变量中
 load_dotenv()
@@ -30,6 +31,7 @@ BASE_SYSTEM_PROMPT = f"""你是一个极简、高效的编程助手（Mini-Pi）
 # AGETNTS.md
 def build_system_prompt() ->  str:
     prompt = BASE_SYSTEM_PROMPT
+    prompt += build_skills_prompt()
     agents_file = Path("AGENTS.md")
     if agents_file.exists():
         content = agents_file.read_text(encoding="utf-8",errors="replace").strip()

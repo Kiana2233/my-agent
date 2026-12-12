@@ -3,6 +3,8 @@ import json
 
 from dotenv import load_dotenv
 from openai import OpenAI
+from pathlib import Path
+
 from tools import available_tools, tools_schema
 from session import append_message, list_sessions, load_session, new_session_path
 
@@ -15,7 +17,7 @@ client = OpenAI(
 )
 
 # os.getcwd():获取当前工作目录
-SYSTEM_PROMPT = f"""你是一个极简、高效的编程助手（Mini-Pi）。
+BASE_SYSTEM_PROMPT = f"""你是一个极简、高效的编程助手（Mini-Pi）。
 当前操作系统：Windows
 当前工作目录：{os.getcwd()} 
 
@@ -24,6 +26,16 @@ SYSTEM_PROMPT = f"""你是一个极简、高效的编程助手（Mini-Pi）。
 1. 修改已有文件前，先用 read 查看上下文，再优先用 edit 局部修改，避免整文件重写。
 2. 遇到报错时，根据工具返回信息自行排查并修正。
 3. 回答简洁直接。"""
+
+# AGETNTS.md
+def build_system_prompt() ->  str:
+    prompt = BASE_SYSTEM_PROMPT
+    agents_file = Path("AGENTS.md")
+    if agents_file.exists():
+        content = agents_file.read_text(encoding="utf-8",errors="replace").strip()
+        if content:
+            prompt += f"\n\n --- 项目规范(AGENTS.md) --- \n{content}"
+    return prompt
 
 # 流式输出
 def call_llm_stream(messages: list) -> dict:
@@ -94,10 +106,64 @@ def call_llm_stream(messages: list) -> dict:
 
     return assistant_msg
 
+# 压缩上下文： 当对话太长时，把几十条臃肿的历史折叠成 1 条高密度摘要，让下一轮对话既能接着干活，又把 Token 降回最低
+def compact_messages(messages: list) -> tuple[list[dict], str]:
+    """将历史对话压缩成一条摘要，返回 (新messages, 摘要文本)"""
+    # 1. 把除 system 外的历史整理成纯文本（避免直接塞 tool_calls 导致接口校验报错）
+    lines = []
+    # 跳过 messages[0] system 提示词，这个是在内存中的，不是在jsonl里的
+    for msg in messages[1:]:
+        role = msg.get("role","unkown")
+        content = msg.get("content") or ""
+        if role == "tool":
+            # 工具返回通常很长，压缩前先截断一下
+            lines.append(f"[tool 结果]: {str(content)[:300]}")
+        elif "tool_calls" in msg:
+            names = [tc["function"]["name"] for tc in msg["tool_calls"]]
+            lines.append(f"[assistant 调用工具]: {', '.join(names)} {content}")
+        else:
+            lines.append(f"[{role}]: {content}")
+
+    # 把它拍平成 [user]: ...、[tool 结果]: ... 的纯文本后，总结请求就变成了一次最普通的单轮问答，任何接口都能稳过
+    transcript = "\n".join(lines)
+
+    # 2. 让模型生成结构化工作交接摘要
+    resp = client.chat.completions.create(
+        model="deepseek-flash",
+        messages = [
+            {
+                "role": "system",
+                "content": "你是一个精确的对话总结助手。请将以下编程对话历史压缩成一份简洁、高密度的工作交接摘要，必须保留：1)" 
+                           "用户的核心目标；2) 已读取或修改过的文件路径与关键结论；3) 当前进度与待办事项。"
+            },
+            {
+                "role": "user",
+                "content": transcript
+            },
+        ],
+    )
+    summary = resp.choices[0].message.content or ""
+
+    # 3. 组装瘦身后的新 messages
+    # 总结的消息
+    summary_msg = {
+        "role": "user",
+        "content": f"[以下是此前对话的压缩摘要，请基于此继续协助用户]\n\n{summary}"
+    }
+    # 新 messages 里只保留最新的 system 提示词和压缩后的 summary_msg
+    new_messages = [
+        {
+            "role": "system",
+            "content": build_system_prompt()
+        },
+        summary_msg
+    ]
+    return new_messages, summary
+
 # Agent Loop
 def repl():
     session_path = new_session_path()
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    messages = [{"role": "system", "content": build_system_prompt()}]
     print(f"Mini-Pi 已启动(会话:{session_path.name})")
     print("命令提示：/new 新建会话 | /resume 恢复历史会话 | exit 退出")
 
@@ -114,7 +180,7 @@ def repl():
         # 新建会话内容
         if user_input == "/new":
             session_path = new_session_path()
-            messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+            messages = [{"role": "system", "content": build_system_prompt()}]
             print(f"✨ 已开启新会话: {session_path.name}")
             continue
 
@@ -130,9 +196,28 @@ def repl():
             # 用来安全校验用户输入的编号是否合法
             if choice.isdigit() and 0 <= int (choice) < len(sessions):
                 session_path = sessions[int(choice)]
-                messages = load_session(session_path, SYSTEM_PROMPT)
+                messages = load_session(session_path, build_system_prompt())
                 print(f"📂 已恢复: {session_path.name}（加载了 {len(messages) - 1} 条历史消息）")
             continue
+
+        # 压缩上下文
+        if user_input == "/compact":
+            if len(messages) <= 2:
+                print("⚠️ 当前对话还很短，不需要压缩。")
+                continue
+            # 统计真正被压缩的对话历史条数 (少了一个系统提示词)
+            old_count = len(messages) - 1
+            print("🗜️ 正在压缩上下文...")
+            messages, summary = compact_messages(messages)
+            # 新建一个会话文件存放压缩后的起点，旧文件保留作归档
+            session_path = new_session_path()
+            # 因为压缩之后，新的 messages 里只有 2 条内容
+            # 把这条压缩摘要作为第一行写进新的 .jsonl 文件里
+            append_message(session_path, messages[1])
+            print(f"✅ 压缩完成：{old_count} 条历史已浓缩为 1 条摘要（新会话: {session_path.name}）")
+            print(f"\n--- 摘要预览 ---\n{summary}\n----------------")
+            continue
+
 
         # 追加用户的消息
         user_msg = {"role": "user", "content": user_input}

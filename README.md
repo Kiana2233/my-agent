@@ -14,6 +14,7 @@
 - **上下文工程**：
   - 支持在启动与切换会话时显式加载项目根目录的 `AGENTS.md`。
   - 支持通过 `/compact` 将长对话历史浓缩为高密度工作交接摘要，并自动开启新会话文件归档。
+- **Skills 按需加载**：扫描 `skills/*/SKILL.md` 头部元信息，仅将技能目录注入 System Prompt，模型按需通过 `read` 加载完整技能指令。
 - **OpenAI 兼容接口**：基于 `openai` SDK，默认接入 DeepSeek（可通过 `.env` 切换任意 OpenAI 兼容服务）。
 
 ## 项目结构
@@ -23,6 +24,8 @@ my-agent/
 ├── main.py          # Mini-Pi 主循环（System Prompt、流式输出、REPL 与斜杠命令）
 ├── tools.py         # read / write / edit / bash 实现及 tools_schema
 ├── session.py       # JSONL 会话创建、追加写入、加载与列表查询
+├── skills.py        # 扫描 skills/*/SKILL.md 并生成技能目录提示词
+├── skills/          # 按需加载技能目录（如 code-review/SKILL.md）
 ├── AGENTS.md        # 项目级规范（启动时显式注入 System Prompt）
 ├── pyproject.toml   # 项目配置与依赖声明（Python >= 3.12）
 ├── uv.lock          # uv 依赖锁文件
@@ -74,7 +77,7 @@ uv run python main.py
 - [x] 流式输出（`stream=True`）与 `tool_calls` 分片拼接
 - [x] JSONL 对话持久化与会话恢复（`/new`、`/resume`）
 - [x] `AGENTS.md` 显式加载与上下文压缩（`/compact`）
-- [ ] `SKILL.md` 按需加载机制
+- [x] `SKILL.md` 按需加载机制
 - [ ] 事件驱动架构重构（`pi-agent-core` 模式）
 - [ ] 树状会话分支（`/tree`）
 

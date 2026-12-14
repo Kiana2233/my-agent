@@ -15,13 +15,15 @@
   - 支持在启动与切换会话时显式加载项目根目录的 `AGENTS.md`。
   - 支持通过 `/compact` 将长对话历史浓缩为高密度工作交接摘要，并自动开启新会话文件归档。
 - **Skills 按需加载**：扫描 `skills/*/SKILL.md` 头部元信息，仅将技能目录注入 System Prompt，模型按需通过 `read` 加载完整技能指令。
+- **事件驱动核心**：将 Agent 推理循环抽离为独立的 `Agent` 类（`agent.py`），通过 `text_delta`、`tool_start`、`tool_end`、`message` 等事件与终端 UI 完全解耦。
 - **OpenAI 兼容接口**：基于 `openai` SDK，默认接入 DeepSeek（可通过 `.env` 切换任意 OpenAI 兼容服务）。
 
 ## 项目结构
 
 ```text
 my-agent/
-├── main.py          # Mini-Pi 主循环（System Prompt、流式输出、REPL 与斜杠命令）
+├── main.py          # Mini-Pi CLI 外壳（事件监听、REPL 与斜杠命令）
+├── agent.py         # 事件驱动 Agent 核心引擎（与界面解耦）
 ├── tools.py         # read / write / edit / bash 实现及 tools_schema
 ├── session.py       # JSONL 会话创建、追加写入、加载与列表查询
 ├── skills.py        # 扫描 skills/*/SKILL.md 并生成技能目录提示词
@@ -78,7 +80,7 @@ uv run python main.py
 - [x] JSONL 对话持久化与会话恢复（`/new`、`/resume`）
 - [x] `AGENTS.md` 显式加载与上下文压缩（`/compact`）
 - [x] `SKILL.md` 按需加载机制
-- [ ] 事件驱动架构重构（`pi-agent-core` 模式）
+- [x] 事件驱动架构重构（`pi-agent-core` 模式）
 - [ ] 树状会话分支（`/tree`）
 
 ## 开源协议

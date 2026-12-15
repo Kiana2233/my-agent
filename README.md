@@ -10,7 +10,7 @@
   - `edit`：基于 `old_text` / `new_text` 的局部精确替换，包含未找到与多处匹配的唯一性校验。
   - `bash`：在当前工作目录执行终端命令（Windows cmd），支持超时控制与超长输出截断。
 - **流式输出（Streaming）**：基于 `stream=True` 实现逐字打字机输出，并按 `index` 自动拼装流式分片的 `tool_calls` 参数。
-- **JSONL 会话持久化**：采用 `.jsonl`（每行一条独立 JSON）追加写入对话历史，支持随时中断与恢复。
+- **JSONL 树状会话**：采用 `.jsonl`（每行一条带 `id` 与 `parent_id` 的节点记录）追加写入对话历史，支持随时中断恢复与通过 `/tree` 回退分叉。
 - **上下文工程**：
   - 支持在启动与切换会话时显式加载项目根目录的 `AGENTS.md`。
   - 支持通过 `/compact` 将长对话历史浓缩为高密度工作交接摘要，并自动开启新会话文件归档。
@@ -71,6 +71,7 @@ uv run python main.py
 | `/new` | 清空当前上下文并开启新的 `.jsonl` 会话文件 |
 | `/resume` | 列出 `.sessions/` 中的历史会话并选择恢复 |
 | `/compact` | 让模型总结当前对话历史为摘要，瘦身上下文并切换新会话文件 |
+| `/tree` | 以树形结构查看当前会话节点，并选择任意节点切换/分叉 |
 | `exit` / `quit` / `/q` | 退出 Mini-Pi |
 
 ## 学习路线（Roadmap）
@@ -81,7 +82,7 @@ uv run python main.py
 - [x] `AGENTS.md` 显式加载与上下文压缩（`/compact`）
 - [x] `SKILL.md` 按需加载机制
 - [x] 事件驱动架构重构（`pi-agent-core` 模式）
-- [ ] 树状会话分支（`/tree`）
+- [x] 树状会话分支（`/tree`）
 
 ## 开源协议
 

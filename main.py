@@ -1,13 +1,19 @@
 import os
 import json
-from random import choice
 
 from dotenv import load_dotenv
 from openai import OpenAI
 from pathlib import Path
 
 from tools import available_tools, tools_schema
-from session import append_message, list_sessions, load_session, new_session_path
+from session import (
+    append_node,
+    flatten_tree,
+    get_branch_messages,
+    list_sessions,
+    load_nodes,
+    new_session_path,
+)
 from skills import build_skills_prompt
 from agent import Agent
 
@@ -100,12 +106,14 @@ def compact_messages(messages: list) -> tuple[list[dict], str]:
 def repl():
     # 新建会话路径
     session_path = new_session_path()
+    # 当前所处的树节点指针
+    head_id: str | None = None
     # 一开始先记下：“我还没打印过 Pi: 呢。
     printed_prefix = False
 
     def handle_event(event: dict) -> None:
         # 解决的是 “函数套函数时，里面想修改外面那层函数的变量” 的问题
-        nonlocal printed_prefix
+        nonlocal printed_prefix, head_id
         t = event["type"]
 
         # 模型流式吐出一小段文字时
@@ -123,11 +131,11 @@ def repl():
             print(f"🛠️  [{event['name']}] 参数: {event['arguments']}")
         # 工具函数执行完毕、拿到返回值后
         elif t == "tool_end":
-            preview = event["result"][:120].replace("\n", " ")
+            preview = event["result"][:120].replace("\r", " ").replace("\n", " ")
             print(f"🔧 结果预览: {preview}...")
         elif t == "message":
-            # 统一在这里落盘！不管 user / assistant / tool 全走这一处
-            append_message(session_path, event["message"])
+            # 统一在这里落盘！挂载到当前 head_id 下，并把 head_id 往前推进一步
+            head_id = append_node(session_path, event["message"], head_id)
         elif t == "max_steps":
             print("\n⚠️ 达到单轮最大推理步数，已中断本轮。")
 
@@ -142,19 +150,20 @@ def repl():
     )
 
     print(f"Mini-Pi 已启动(会话:{session_path.name})")
-    print("命令提示：/new 新建会话 | /resume 恢复历史会话 | /compact 压缩上下文 | exit 退出")
+    print("命令提示：/new 新建会话 | /resume 恢复历史会话 | /compact 压缩上下文 | /tree 查看与切换分支 | exit 退出")
 
     while True:
         user_input = input("\n你: ").strip()
         if not user_input:
             continue
-        if user_input.lower() in {"exit", "quit", "q"}:
+        if user_input.lower() in {"exit", "quit", "/q", "q"}:
             print("再见！")
             break
 
         # 新建对话
         if user_input == "/new":
             session_path = new_session_path()
+            head_id = None
             # 把 agent 脑子里的 messages 全部清空，只留一条全新的 system 提示词
             agent.reset(build_system_prompt())
             print(f"✨ 已开启新会话: {session_path.name}")
@@ -172,11 +181,13 @@ def repl():
             if choice.isdigit() and 0 <= int(choice) < len(sessions):
                 # 选择的对话编号
                 session_path = sessions[int(choice)]
-                # 读取jsonl文件，获取对话
-                loaded = load_session(session_path, build_system_prompt())
-                # 把 agent 的记忆重置为：最新的系统提示词 + 从 .jsonl 里读出来的历史对话
+                # 读取jsonl文件中的所有节点，默认停在最后一个节点上
+                nodes = load_nodes(session_path)
+                head_id = nodes[-1]["id"] if nodes else None
+                loaded = get_branch_messages(nodes, head_id, build_system_prompt())
+                # 把 agent 的记忆重置为：最新的系统提示词 + 当前分支的历史对话
                 agent.reset(build_system_prompt(), loaded[1:])
-                print(f"📂 已恢复: {session_path.name}（加载了 {len(loaded) - 1} 条历史消息）")
+                print(f"📂 已恢复: {session_path.name}（当前分支共 {len(loaded) - 1} 条历史消息）")
             continue
 
         if user_input == "/compact":
@@ -187,10 +198,36 @@ def repl():
             print("🗜️ 正在压缩上下文...")
             new_messages, summary = compact_messages(agent.messages)
             session_path = new_session_path()
+            head_id = append_node(session_path, new_messages[1], None)
             agent.reset(build_system_prompt(), [new_messages[1]])
-            append_message(session_path, new_messages[1])
             print(f"✅ 压缩完成：{old_count} 条历史已浓缩为 1 条摘要（新会话: {session_path.name}）")
             print(f"\n--- 摘要预览 ---\n{summary}\n----------------")
+            continue
+
+        if user_input == "/tree":
+            nodes = load_nodes(session_path)
+            if not nodes:
+                print("⚠️ 当前会话还没有消息。")
+                continue
+            tree_items = flatten_tree(nodes)
+            for idx, (node, depth) in enumerate(tree_items):
+                indent = "  " * depth
+                marker = " 👈 [当前]" if node["id"] == head_id else ""
+                msg = node["message"]
+                role = msg.get("role", "?")
+                preview = (msg.get("content") or "[工具调用]").replace("\r", " ").replace("\n", " ")[:40]
+                print(f"  [{idx}] {indent}[{role}] {preview}{marker}")
+
+            choice = input("输入要切换到的节点编号（直接回车取消）: ").strip()
+            if choice.isdigit() and 0 <= int(choice) < len(tree_items):
+                target_node = tree_items[int(choice)][0]
+                if "tool_calls" in target_node["message"]:
+                    print("⚠️ 该节点是工具调用请求，请选择 user 或最终 assistant 回复节点来分叉。")
+                    continue
+                head_id = target_node["id"]
+                branch_msgs = get_branch_messages(nodes, head_id, build_system_prompt())
+                agent.reset(build_system_prompt(), branch_msgs[1:])
+                print(f"🌿 已切换到节点 [{head_id}]（当前分支共 {len(branch_msgs) - 1} 条消息）")
             continue
 
         agent.run_turn(user_input)
